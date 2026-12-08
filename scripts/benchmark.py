@@ -25,14 +25,24 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
+import os  # noqa: E402
+
+# reset_db() drops every table, so the benchmark gets its own database, never the app's.
+os.environ.setdefault("DATABASE_URL", "postgresql+psycopg://seats:seats@localhost:5433/seats_bench")
+os.environ.setdefault("REDIS_URL", "redis://localhost:6380/14")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from seatbooking import service  # noqa: E402
+from seatbooking.demo import bot_user_ids  # noqa: E402
+from seatbooking.db import create_database_if_missing  # noqa: E402
+
+create_database_if_missing(os.environ["DATABASE_URL"])
 from seatbooking.db import SessionLocal, reset_db  # noqa: E402
 
 
 def run_round(strategy: str, users: int, hot: int, rng: random.Random):
     db = SessionLocal()
+    user_ids = bot_user_ids(db, users)
     show = service.create_show(db, "bench", datetime(2026, 12, 1, tzinfo=timezone.utc), 10, 10)
     seat_ids = [s.id for s in service.list_seats(db, show.id)][:hot]
     db.close()
@@ -44,22 +54,25 @@ def run_round(strategy: str, users: int, hot: int, rng: random.Random):
 
     barrier = threading.Barrier(users)
 
-    def worker(seats):
+    def worker(k):
+        seats = requests[k]
         db = SessionLocal()
         try:
             barrier.wait()
             t0 = time.perf_counter()
             try:
-                r = service.hold_seats(db, show.id, seats, strategy)
+                r = service.hold_seats(db, show.id, seats, user_ids[k], strategy)
                 return ("ok", r.seat_ids, time.perf_counter() - t0)
             except service.SeatsUnavailable:
                 return ("conflict", None, time.perf_counter() - t0)
+            except service.LimitReached:
+                return ("limit", None, time.perf_counter() - t0)
         finally:
             db.close()
 
     t_start = time.perf_counter()
     with ThreadPoolExecutor(users) as pool:
-        results = list(pool.map(worker, requests))
+        results = list(pool.map(worker, range(users)))
     wall = time.perf_counter() - t_start
 
     claims = Counter(s for kind, seats, _ in results if kind == "ok" for s in seats)

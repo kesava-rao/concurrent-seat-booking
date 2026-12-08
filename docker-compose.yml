@@ -1,9 +1,11 @@
 services:
   db:
     image: postgres:16-alpine
+    # 4 API workers x up to 60 connections each, plus tests and scripts
+    command: ["postgres", "-c", "max_connections=300"]
     environment:
       POSTGRES_USER: seats
-      POSTGRES_PASSWORD: seats
+      POSTGRES_PASSWORD: seats   # local demo only
       POSTGRES_DB: seats
     ports:
       - "5433:5432"
@@ -13,12 +15,37 @@ services:
       timeout: 3s
       retries: 20
 
+  redis:
+    image: redis:7-alpine
+    # Cache and rate-limit counters only: nothing here needs to survive a restart.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
   api:
     build: .
     environment:
       DATABASE_URL: postgresql+psycopg://seats:seats@db:5432/seats
+      REDIS_URL: redis://redis:6379/0
+      # Local demo values. In production these come from a secret store.
+      JWT_SECRET: ${JWT_SECRET:-local-demo-secret-change-me-0123456789}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin-demo-pass}
+      ALLOW_NAIVE: "1"            # lets the demo and load test show the race condition
+      SEATMAP_CACHE: ${SEATMAP_CACHE:-1}
+      HOLD_RATE_LIMIT: ${HOLD_RATE_LIMIT:-5}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}   # uvicorn worker processes
+      DB_POOL_SIZE: "30"         # per worker: 4 x (30 + 30) = 240 connections max, under Postgres' 300
+      DB_MAX_OVERFLOW: "30"
     ports:
-      - "8000:8000"
+      - "${API_PORT:-8010}:8000"
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy

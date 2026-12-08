@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=8.0
+httpx>=0.27        # FastAPI's TestClient
+aiohttp>=3.9       # scripts/load_test.py
